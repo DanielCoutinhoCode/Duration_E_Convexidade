@@ -1,0 +1,149 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.optimize import newton
+
+# --- FUNÇÕES DE CÁLCULO ---
+
+def calcular_preco(ytm, valor_face, taxa_cupom_anual, maturidade_anos, pagamentos_por_ano):
+    """Calcula o preço teórico de um título dado um YTM."""
+    periodos_total = maturidade_anos * pagamentos_por_ano
+    taxa_cupom_periodo = taxa_cupom_anual / pagamentos_por_ano
+    
+    cupom = valor_face * taxa_cupom_periodo
+    
+    soma_vp_fluxos = 0
+    for t in range(1, periodos_total + 1):
+        fluxo_de_caixa = cupom
+        if t == periodos_total:
+            fluxo_de_caixa += valor_face
+            
+        # O YTM já é a taxa anual, então dividimos pela frequência aqui
+        soma_vp_fluxos += fluxo_de_caixa / ((1 + ytm / pagamentos_por_ano) ** t)
+        
+    return soma_vp_fluxos
+
+def calcular_duration_convexidade(valor_face, taxa_cupom_anual, maturidade_anos, taxa_juros_mercado, pagamentos_por_ano):
+    """Calcula Preço, Duração de Macaulay/Modificada e Convexidade."""
+    
+    periodos_total = maturidade_anos * pagamentos_por_ano
+    taxa_cupom_periodo = taxa_cupom_anual / pagamentos_por_ano
+    taxa_juros_periodo = taxa_juros_mercado / pagamentos_por_ano
+    cupom = valor_face * taxa_cupom_periodo
+    
+    soma_vp_fluxos = 0
+    soma_duration_ponderada = 0
+    soma_convexidade_ponderada = 0
+
+    for t in range(1, periodos_total + 1):
+        fluxo_de_caixa = cupom
+        if t == periodos_total:
+            fluxo_de_caixa += valor_face
+            
+        valor_presente_fluxo = fluxo_de_caixa / ((1 + taxa_juros_periodo) ** t)
+        
+        soma_vp_fluxos += valor_presente_fluxo
+        soma_duration_ponderada += t * valor_presente_fluxo
+        soma_convexidade_ponderada += t * (t + 1) * valor_presente_fluxo
+
+    preco_titulo = soma_vp_fluxos
+    
+    if preco_titulo == 0: return None # Evita divisão por zero
+
+    duration_macaulay_periodos = soma_duration_ponderada / preco_titulo
+    duration_macaulay_anos = duration_macaulay_periodos / pagamentos_por_ano
+    
+    duration_modificada_anos = duration_macaulay_anos / (1 + taxa_juros_periodo)
+    
+    convexidade = soma_convexidade_ponderada / (preco_titulo * ((1 + taxa_juros_periodo) ** 2))
+    convexidade_anos = convexidade / (pagamentos_por_ano ** 2)
+
+    return {
+        "Preço do Título (Calculado)": preco_titulo,
+        "Duração de Macaulay (anos)": duration_macaulay_anos,
+        "Duração Modificada (anos)": duration_modificada_anos,
+        "Convexidade (anos^2)": convexidade_anos
+    }
+
+def plotar_convexidade(valor_face, taxa_cupom_anual, maturidade_anos, ytm_calculado, duration_mod, convexidade, pagamentos_por_ano, preco_atual_mercado):
+    """Plota o gráfico da relação Preço vs. Juros."""
+    yield_range = np.linspace(ytm_calculado - 0.05, ytm_calculado + 0.05, 100)
+    
+    precos_reais = [
+        calcular_preco(ytm, valor_face, taxa_cupom_anual, maturidade_anos, pagamentos_por_ano)
+        for ytm in yield_range
+    ]
+
+    delta_yield = yield_range - ytm_calculado
+    precos_estimados_duration = preco_atual_mercado * (1 - duration_mod * delta_yield)
+    
+    correcao_convexidade = 0.5 * convexidade * (delta_yield ** 2)
+    precos_estimados_convexidade = precos_estimados_duration + (preco_atual_mercado * correcao_convexidade) # Correção mais precisa
+    
+    plt.style.use('seaborn-v0_8-darkgrid')
+    plt.figure(figsize=(12, 7))
+    plt.plot(yield_range * 100, precos_reais, label="Preço Real do Título (Curva)", linewidth=2.5, zorder=3)
+    plt.plot(yield_range * 100, precos_estimados_duration, label="Aproximação pela Duration (Reta Tangente)", linestyle='--', zorder=2)
+    plt.plot(yield_range * 100, precos_estimados_convexidade, label="Aproximação por Duration + Convexidade", linestyle=':', color='magenta', zorder=1)
+    
+    plt.title("Relação Preço vs. Juros e o Efeito da Convexidade", fontsize=16)
+    plt.xlabel("Taxa de Juros de Mercado (YTM) %", fontsize=12)
+    plt.ylabel("Preço do Título (R$)", fontsize=12)
+    plt.axvline(x=ytm_calculado*100, color='grey', linestyle='--', label=f'YTM Atual ({ytm_calculado:.2%})')
+    plt.legend()
+    plt.grid(True)
+    plt.show()
+
+# --- BLOCO PRINCIPAL DE EXECUÇÃO ---
+
+# 1. PARÂMETROS DE ENTRADA DO TÍTULO
+VALOR_FACE = 1000.00
+TAXA_CUPOM = 0.10      # 10% ao ano
+MATURIDADE = 10        # 10 anos
+PAGAMENTOS_ANO = 2     # Semestral
+
+# O único input de mercado que você precisa: o preço atual do título
+PRECO_ATUAL_MERCADO = 1135.90 # Exemplo: título negociado com prêmio
+
+# --- ETAPA 1: CÁLCULO DO YTM IMPLÍCITO ---
+print("--- ETAPA 1: CÁLCULO DO YTM IMPLÍCITO ---")
+
+# Função objetivo para o otimizador encontrar o YTM
+def diferenca_preco(ytm, valor_face, taxa_cupom, maturidade, pagamentos_ano, preco_mercado):
+    preco_calculado = calcular_preco(ytm, valor_face, taxa_cupom, maturidade, pagamentos_ano)
+    return preco_calculado - preco_mercado
+
+# Estimativa inicial para o otimizador
+estimativa_inicial = 0.09 
+# Argumentos extras a serem passados para a função 'diferenca_preco'
+args = (VALOR_FACE, TAXA_CUPOM, MATURIDADE, PAGAMENTOS_ANO, PRECO_ATUAL_MERCADO)
+# Encontrar o YTM
+ytm_calculado = newton(diferenca_preco, estimativa_inicial, args=args)
+
+print(f"Para um título com Preço de Mercado de R$ {PRECO_ATUAL_MERCADO:,.2f}, o YTM implícito é:")
+print(f"YTM Anual Calculado: {ytm_calculado:.4%}\n")
+
+
+# --- ETAPA 2: CÁLCULO DA DURATION E CONVEXIDADE ---
+print("--- ETAPA 2: CÁLCULO DA DURATION E CONVEXIDADE (USANDO O YTM CALCULADO) ---")
+
+resultados = calcular_duration_convexidade(VALOR_FACE, TAXA_CUPOM, MATURIDADE, ytm_calculado, PAGAMENTOS_ANO)
+
+# Prova de consistência: o preço calculado deve ser igual ao preço de mercado
+print(f"(Prova de Consistência) Preço de Mercado Inputado: {PRECO_ATUAL_MERCADO:,.4f}")
+for metrica, valor in resultados.items():
+    print(f"{metrica}: {valor:,.4f}")
+
+print("\n--- Interpretação ---")
+print(f"Duração Modificada de {resultados['Duração Modificada (anos)']:.2f} anos significa que, para cada 1% de variação na YTM,")
+print(f"o preço do título deve variar aproximadamente {resultados['Duração Modificada (anos)']:.2f}% na direção oposta.\n")
+
+
+# --- ETAPA 3: VISUALIZAÇÃO GRÁFICA DA CONVEXIDADE ---
+print("--- ETAPA 3: GERANDO O GRÁFICO DA CONVEXIDADE ---")
+plotar_convexidade(
+    VALOR_FACE, TAXA_CUPOM, MATURIDADE, ytm_calculado, 
+    resultados['Duração Modificada (anos)'], 
+    resultados['Convexidade (anos^2)'],
+    PAGAMENTOS_ANO,
+    PRECO_ATUAL_MERCADO
+)
